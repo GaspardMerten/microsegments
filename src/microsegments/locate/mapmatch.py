@@ -10,7 +10,7 @@ the vehicle's previous position picks the next pass along (monotone ``s``).
 Pattern choice, first that applies:
 
 1. ``trip_id`` found among the GTFS trips of the network (pattern of the trip; short working ->
-   its parent main, flag SHORT_WORKING);
+   its parent main, flag SHORT_WORKING); a fix out of reach of its trip's pattern is ``off_pattern``;
 2. ``direction_id``: candidates of that direction only (then as below among them);
 3. per-vehicle continuity (``vehicle_id``): over a sliding window of the vehicle's fixes, the
    candidate along which the vehicle progresses (``s`` increasing) wins; several progressing
@@ -34,10 +34,11 @@ import numpy as np
 import polars as pl
 import shapely
 
-from ..config import Params
-from ..network.geometry import LocalFrame, cumlen
+from ..config import SERVICE_DAY_START, TIMEZONE, Params
+from ..network.geometry import LocalFrame, cumlen, dedupe
 from ..schema import Flag
 from .common import (
+    AT_STOP_M,
     PatInfo,
     Placed,
     date_versions,
@@ -51,20 +52,19 @@ WINDOW = 3                 # fixes on each side for the continuity score
 MIN_PROGRESS_M = 15.0      # net progress over the window to call a direction
 MARGIN_M = 15.0
 MAX_STEP_M = 300.0
+CONTINUITY_GAP_S = 300     # a longer silence ends a vehicle's run for the continuity score
+RUN_GAP_S = 600            # a longer silence starts a new run of a vehicle or trip (layover, repeated passes)
+BACKTRACK_M = 50.0         # a repeated pass may be this far behind the previous fix
 BEARING_TOL = 45.0
 MAIN_PREF_M = 2.0
 CHUNK = 200_000
-AT_STOP_M = 10.0
 
 
 class _Shape:
     """A pattern's polyline in the local frame with along-pattern metres at each vertex."""
 
     def __init__(self, P: PatInfo, coords_ll: np.ndarray, frame: LocalFrame):
-        ll = np.asarray(coords_ll, dtype=np.float64).reshape(-1, 2)
-        keep = np.ones(len(ll), bool)
-        keep[1:] = np.any(np.diff(ll, axis=0) != 0, axis=1)
-        ll = ll[keep]
+        ll = dedupe(coords_ll)
         self.xy = frame.xy(ll)
         cum = cumlen(ll)
         self.cum = cum * (P.length / cum[-1]) if cum[-1] > 0 else cum
@@ -109,16 +109,17 @@ def _angle(a, b):
     return np.abs((np.asarray(a) - np.asarray(b) + 180) % 360 - 180)
 
 
-def place_latlon(obs, net, params: Params | None = None, *, tz: str = "Europe/Brussels",
-                 service_day_start: str = "04:00", window: int = WINDOW, at_stop_m: float = AT_STOP_M) -> Placed:
+def place_latlon(obs, net, params: Params | None = None, *, tz: str = TIMEZONE,
+                 service_day_start: str = SERVICE_DAY_START, window: int = WINDOW, at_stop_m: float = AT_STOP_M) -> Placed:
     """Map-match lat/lon observations onto the network's patterns. See the module docstring."""
     params = params or Params()
     df, extras = prepare_obs(obs, tz, service_day_start)
     report: Counter = Counter()
     report["total"] = df.height
-    bad = df["lat"].is_null() | df["lon"].is_null()
-    report["no_position"] = int(bad.sum())
-    df = df.filter(~bad)
+    # NaN as well as null: a NaN coordinate makes the spatial index query raise
+    located = (df["lat"].is_finite() & df["lon"].is_finite()).fill_null(False)
+    report["no_position"] = int((~located).sum())
+    df = df.filter(located)
 
     infos = pattern_infos(net)
     dv, versions, n_fb = date_versions(net, df["service_date"].unique().to_list(), infos)
@@ -127,8 +128,6 @@ def place_latlon(obs, net, params: Params | None = None, *, tz: str = "Europe/Br
     allpts = [np.asarray(g, dtype=np.float64).reshape(-1, 2) for g in geo.values() if g]
     frame = LocalFrame.around(*allpts) if allpts else LocalFrame(4.35, 50.85)
     shapes: dict[str, _Shape] = {}
-    # trip_id -> pattern (restricted to the patterns of the row's version)
-    trips = net.trips if getattr(net, "trips", None) is not None else None
     parts = []
     for vi, V in enumerate(versions):
         x = df.filter(pl.col("_ver") == vi)
@@ -138,7 +137,7 @@ def place_latlon(obs, net, params: Params | None = None, *, tz: str = "Europe/Br
         for P in cands:
             if P.uid not in shapes:
                 shapes[P.uid] = _Shape(P, geo[P.uid], frame)
-        parts.append(_place_version(x, V, cands, shapes, frame, trips, infos, params, window, at_stop_m, report))
+        parts.append(_place_version(x, V, cands, shapes, frame, net.trips, infos, params, window, at_stop_m, report))
     if parts:
         out = _start_layover(pl.concat(parts, how="vertical_relaxed"), params.layover_m).sort("obs_row")
         out = out.drop("direction_id").rename({"direction_id_": "direction_id"})
@@ -157,6 +156,7 @@ def _place_version(x: pl.DataFrame, V, cands: list, shapes: dict, frame, trips, 
     S, Dd, B, multi = _project_all(cands, shapes, frame.xy(x.select("lon", "lat").to_numpy()), float(params.max_lateral_m))
     has = np.isfinite(Dd)
     choice, how, short_of = _by_trip(x, trips, V, cands)                       # 1. trip_id
+    _drop_out_of_reach(choice, how, short_of, has)
     dirs = np.array([P.direction for P in cands])
     xd = x["direction_id"].to_numpy()
     xd = np.where(x["direction_id"].is_null().to_numpy(), -1, xd).astype(np.int64)
@@ -247,9 +247,18 @@ def _by_trip(x: pl.DataFrame, trips, V, cands: list):
     return choice, how, short_of
 
 
+def _drop_out_of_reach(choice: np.ndarray, how: np.ndarray, short_of: np.ndarray, has: np.ndarray) -> None:
+    """Fixes whose trip's pattern is out of reach (in place): off pattern, not tried on the other patterns. A
+    feed without a position for a running trip reports it at 0 / 0; kept, such a fix has no position along
+    the pattern and still counts."""
+    by_trip = np.flatnonzero(choice >= 0)
+    out = by_trip[~has[choice[by_trip], by_trip]]
+    choice[out], how[out], short_of[out] = -1, "off", None
+
+
 def _continuity(S: np.ndarray, x: pl.DataFrame, t: np.ndarray, window: int) -> np.ndarray:
     """(C, n) net progress (m) along each candidate over +-window fixes of the same vehicle run (NaN: no
-    vehicle ids); a run ends at another vehicle or a gap over 300 s."""
+    vehicle ids); a run ends at another vehicle or a gap over ``CONTINUITY_GAP_S``."""
     C, n = S.shape
     score = np.full((C, n), np.nan)
     if not any(v is not None for v in x["vehicle_id"].to_list()):
@@ -257,7 +266,7 @@ def _continuity(S: np.ndarray, x: pl.DataFrame, t: np.ndarray, window: int) -> n
     vid = x.select(pl.col("vehicle_id").rank("dense")).to_series().fill_null(0).to_numpy()
     order = np.lexsort((t, vid))
     vs, ts_ = vid[order], t[order]
-    same = np.concatenate([[False], (vs[1:] == vs[:-1]) & (vs[1:] > 0) & (np.diff(ts_) < 300)])
+    same = np.concatenate([[False], (vs[1:] == vs[:-1]) & (vs[1:] > 0) & (np.diff(ts_) < CONTINUITY_GAP_S)])
     # the window, clamped inside the run
     seg = np.cumsum(~same)
     idx = np.arange(n)
@@ -280,7 +289,7 @@ def _choose(choice, how, allowed, has, score, B, brg, Dd, dirs, n_mains: int) ->
     """Rules 3-5 for the fixes not placed by trip_id (in place): continuity, bearing, single candidate; several
     winners of one direction: lowest lateral error, a main within MAIN_PREF_M preferred."""
     for r in range(len(choice)):
-        if choice[r] >= 0:
+        if how[r]:      # settled by its trip_id: placed, or out of reach of the trip's pattern
             continue
         ok = np.flatnonzero(allowed[:, r])
         if not len(ok):
@@ -363,7 +372,7 @@ def _start_layover(df: pl.DataFrame, layover_m: float) -> pl.DataFrame:
     tr = pl.coalesce("vehicle_id", "trip_id")
     d = df.with_columns(tr.alias("_tr")).sort("_tr", "ts", maintain_order=True)
     run = ((pl.col("_tr") != pl.col("_tr").shift(1)) | (pl.col("pattern_uid") != pl.col("pattern_uid").shift(1))
-           | ((pl.col("ts") - pl.col("ts").shift(1)).dt.total_seconds() > 600)).fill_null(True).cum_sum()
+           | ((pl.col("ts") - pl.col("ts").shift(1)).dt.total_seconds() > RUN_GAP_S)).fill_null(True).cum_sum()
     d = d.with_columns(run.alias("_run"))
     dep = pl.when(pl.col("_srel") >= 3 * layover_m).then(pl.col("ts")).min().over("_run")
     d = d.with_columns(dep.alias("_dep"))
@@ -400,10 +409,10 @@ def _resolve_passes(rows, ch, s, err, multi, x, t):
         for r in rs:
             k = pos_in[r]
             opts = sorted(cand.get((c, r), [(s[k], err[k])]))
-            if prev is None or t[r] - prev_t > 600:
+            if prev is None or t[r] - prev_t > RUN_GAP_S:
                 pick = opts[0][0]
             else:
-                ahead = [o for o in opts if o[0] >= prev - 50]
+                ahead = [o for o in opts if o[0] >= prev - BACKTRACK_M]
                 pick = ahead[0][0] if ahead else opts[0][0]
             s[k] = pick
             prev, prev_t = pick, t[r]

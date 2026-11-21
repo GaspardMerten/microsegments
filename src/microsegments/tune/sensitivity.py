@@ -9,8 +9,8 @@ from typing import Callable
 import numpy as np
 import polars as pl
 
-from ..aggregate import count
-from ..config import Params, Quality, Select
+from ..aggregate import count, per_vehicle_grid
+from ..config import SEGMENT_M, Params, Quality, Select
 from ..hotspots import bin_stats, hotspots
 from ..metrics import BAND_HOUR, Analysis, analyse
 from ..stats import spearman
@@ -80,7 +80,7 @@ def _overlaps(row, hs: pl.DataFrame, tol: float) -> bool:
     return bool(((h["x0_m"] <= row["x1_m"] + tol) & (h["x1_m"] >= row["x0_m"] - tol)).any()) if h.height else False
 
 
-def sensitivity(placed: pl.DataFrame, segment_fn: SegmentFn, length: float = 30.0, *,
+def sensitivity(placed: pl.DataFrame, segment_fn: SegmentFn, length: float = SEGMENT_M, *,
                 coverage: pl.DataFrame | None = None, coverage_fn: Callable[[float], pl.DataFrame] | None = None,
                 passages: pl.DataFrame | None = None, pattern_days: pl.DataFrame | None = None,
                 select: Select | None = None, params: Params | None = None, quality: Quality | None = None,
@@ -96,7 +96,6 @@ def sensitivity(placed: pl.DataFrame, segment_fn: SegmentFn, length: float = 30.
     with a tolerance of the baseline length). Variants that cannot run are skipped."""
     params = params or Params()
     if per_vehicle:  # grid once, then every variant counts the same rows
-        from ..aggregate import per_vehicle_grid
         placed = per_vehicle_grid(placed, params.tick_s, params.per_vehicle)
     hotspot_kw = {"seed": seed, **(hotspot_kw or {})}
     if B is not None:

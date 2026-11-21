@@ -1,17 +1,10 @@
-"""End-to-end: simulate -> config -> run / CLI (needs microsegments.locate)."""
+"""End-to-end: simulate -> config -> run / CLI."""
 import json
 import re
 from pathlib import Path
 
 import pytest
 
-try:
-    from microsegments.locate import place  # noqa: F401
-    HAVE_LOCATE = True
-except ImportError:
-    HAVE_LOCATE = False
-
-pytestmark = pytest.mark.skipif(not HAVE_LOCATE, reason="microsegments.locate.place not available")
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 FIX = Path(__file__).resolve().parent / "fixtures" / "stib55"
 

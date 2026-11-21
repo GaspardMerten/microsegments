@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import datetime as dt
 import math
+from dataclasses import replace
 from typing import Any
 
 import numpy as np
@@ -38,8 +39,7 @@ import polars as pl
 
 from .contract import CONTRACT_VERSION
 from .hotspots import hotspot_status
-from .metrics import BANDS, DAY_HOURS, PAGE_BANDS, Analysis, reference_agreement, version_groups
-from .schema import Flag
+from .metrics import BANDS, DAY_HOURS, PAGE_BANDS, Analysis, day_count_flags, reference_agreement, version_groups
 
 ROUTE_TYPES = {0: "tram", 1: "metro", 2: "rail", 3: "bus", 4: "ferry", 5: "cable_tram", 6: "aerial_lift",
                7: "funicular", 11: "trolleybus", 12: "monorail"}
@@ -111,11 +111,6 @@ def _stop_ll(stops: pl.DataFrame | None, links: pl.DataFrame) -> list[list[float
     return out
 
 
-def _day_flags(n: int, D: int, min_days: int) -> int:
-    """FEW_DAYS / PARTIAL_VERSIONS of a segment or link valid on n of the D included days."""
-    return (Flag.FEW_DAYS if n < min_days else 0) | (Flag.PARTIAL_VERSIONS if n < D else 0)
-
-
 def _dir_entry(an: Analysis, dirid: int, uid: str, links: pl.DataFrame | None, stops: pl.DataFrame | None,
                names: dict[str, str]) -> dict[str, Any]:
     dd = an.dirs[dirid]
@@ -124,7 +119,8 @@ def _dir_entry(an: Analysis, dirid: int, uid: str, links: pl.DataFrame | None, s
     wk = an.to_contract_wk(dirid, pattern_uid=uid)
     stops_e = _stops_entry(lk, stops, fix)
     lpos = {k: i for i, k in enumerate(dd.link_keys.tolist())}
-    nd_link, D = dd.LV.sum(0), len(dd.days)
+    nd_link = dd.LV.sum(0)
+    link_flags = day_count_flags(nd_link, len(dd.days), an.quality.min_days)
     return {
         "dir": int(dirid),
         "pattern_uid": uid,
@@ -134,7 +130,7 @@ def _dir_entry(an: Analysis, dirid: int, uid: str, links: pl.DataFrame | None, s
         "links": [{"key": r["link_key"], "from": fix(r["from_name"]), "to": fix(r["to_name"]),
                    "len": round(float(r["len_m"]), 1),
                    "n_days": int(nd_link[lpos[r["link_key"]]]) if r["link_key"] in lpos else 0,
-                   "flags": _day_flags(int(nd_link[lpos[r["link_key"]]]), D, an.quality.min_days) if r["link_key"] in lpos else 0}
+                   "flags": int(link_flags[lpos[r["link_key"]]]) if r["link_key"] in lpos else 0}
                   for r in lk.iter_rows(named=True)],
         "seg": _seg_entry(an, dd, uid, wk["seg_key"], lk),
         "wk": {k: wk[k] for k in ("obs", "cov", "p", "days", "n")},
@@ -162,7 +158,7 @@ def _seg_entry(an: Analysis, dd, uid: str, keys: list[str], lk: pl.DataFrame) ->
     x0, ln, zone, slink, geo = col("x0_m"), col("len_m"), col("zone"), col("link_key"), col("geometry")
     link_order = {k: i for i, k in enumerate(lk["link_key"].to_list())}
     kpos = {k: i for i, k in enumerate(dd.seg_keys.tolist())}
-    nd_seg, D = dd.V.sum(0), len(dd.days)
+    seg_flags = day_count_flags(dd.V.sum(0), len(dd.days), an.quality.min_days)
     return {
         "key": keys,
         "link": [link_order.get(slink[k], -1) for k in keys],
@@ -170,7 +166,7 @@ def _seg_entry(an: Analysis, dd, uid: str, keys: list[str], lk: pl.DataFrame) ->
         "len": [round(float(ln[k]), 1) for k in keys],
         "zone": [zone[k] for k in keys],
         "c": [_round_ll(geo.get(k)) for k in keys],
-        "flags": [_day_flags(int(nd_seg[kpos[k]]), D, an.quality.min_days) for k in keys],
+        "flags": [int(seg_flags[kpos[k]]) for k in keys],
     }
 
 
@@ -334,7 +330,6 @@ def _hotspot_rows(hotspots: pl.DataFrame, names: dict[str, str]) -> list[dict]:
 
 
 def _with_segments(an: Analysis, segments: pl.DataFrame) -> Analysis:
-    from dataclasses import replace
     return replace(an, segments=segments)
 
 

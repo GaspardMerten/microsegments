@@ -41,6 +41,8 @@ from __future__ import annotations
 
 import numpy as np
 
+from .config import TICK_S
+
 L_M = 30.0                 # every value is brought to 30 m of track
 T_MIN, T_MAX = 3.0, 24.0   # legend bar: <= 3 s (>= 36 km/h) to >= 24 s (<= 4.5 km/h) per passage per 30 m
 T_TICKS = (3, 6, 9, 12, 15, 18, 21, 24)   # linear axis
@@ -48,7 +50,7 @@ BASE_S = 3.0               # excesses: T = BASE_S + excess (s per passage per 30
 OPH_S = 2.0                # observations per hour: T = OPH_S * obs per hour per 30 m
 CMP_S = 10.0               # comparison: +-10 s per passage per 30 m
 CMP_TICKS = (-10, -5, 0, 5, 10)            # linear axis
-KMH_PER_T = 108.0          # 30 m in T s = 108 / T km/h
+KMH_PER_T = L_M * 3.6      # 30 m in T s = 108 / T km/h
 # the page shows speeds only: a km/h-linear bar (same ramp), and gaps (evening, two periods)
 KMH_TICKS = (0, 6, 12, 18, 24, 30, 36)    # the page's speed bar: linear in km/h, slow to fast
 # the page colours speed gaps (with the evening, between two periods) relative to the reference speed
@@ -69,7 +71,7 @@ CONSTANTS = {"KTICKS": list(KMH_TICKS), "CMPR": CMP_REL, "CRTICKS": list(CMP_REL
              "EXR": EVE_REL, "EXTICKS": list(EVE_REL_TICKS)}
 
 
-def to_seconds(metric: str, value, len_m, tick_s: float = 20.0):
+def to_seconds(metric: str, value, len_m, tick_s: float = TICK_S):
     """``T`` (seconds per passage per 30 m) of a value of ``metric`` in a segment of ``len_m`` metres.
     ``metric``: "obs_per_passage", "excess_per_passage", "excess_line_per_passage", "obs_per_h",
     "obs_per_h_10m" (already per 10 m), "excess_obs_per_h", "log2_ratio" (ratio applied to ``BASE_S``)."""

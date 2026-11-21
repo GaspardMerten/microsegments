@@ -114,3 +114,25 @@ def test_performance_3m_rows():
     t_boot = time.perf_counter() - t
     print(f"count {t_count:.2f}s analyse {t_an:.2f}s bootstrap {t_boot:.2f}s")
     assert t_count < 5 and t_an < 1.0 and t_boot < 10
+
+
+def test_row_without_position_is_not_counted():
+    """A null / NaN pos_m is no place on the link: it used to count in the link's first segment."""
+    segs = make_segments(np.array([90.0, 60.0]), ["A", "B"], "P0", 30)
+    df = aggregate.assign(_rows([10.0, None, float("nan"), None], [0, 0, 1, 1]), segs)
+    assert df["seg_idx"].to_list() == [0, None, None, None]
+    assert aggregate.count(_rows([10.0, None, float("nan")], [0, 0, 1]), segs)["obs"].sum() == 1
+
+
+def test_assign_agrees_with_segments_assign():
+    """aggregate.assign (all patterns at once) and segments.assign (one pattern, exact) are the same rule."""
+    from microsegments.segments import assign as assign_one
+    lens = np.array([90.0, 47.3, 151.0])
+    segs = make_segments(lens, ["A", "B", "C"], "P0", 30)
+    rng = np.random.default_rng(0)
+    link = rng.integers(0, 3, 500)
+    pos = (rng.uniform(-0.05, 1.1, 500) * lens[link]).astype(np.float32).astype(np.float64)   # PLACED.pos_m is Float32
+    pos[::25] = lens[link[::25]]        # standing at the next stop
+    pos[1::25] = 0.0                    # standing at the link's first stop
+    got = aggregate.assign(_rows(pos.tolist(), link.tolist()), segs)["seg_idx"].to_numpy()
+    assert (got == assign_one(pos, link, segs)).all()

@@ -15,6 +15,7 @@ from pathlib import Path
 import polars as pl
 
 from .. import schema
+from ..config import TIMEZONE
 from ..schema import OBSERVATION
 
 try:  # optional extra
@@ -74,7 +75,7 @@ def _guess_unit(lf: pl.LazyFrame, col: str) -> str:
     return "us" if mx > 1e14 else "ms" if mx > 1e11 else "s"
 
 
-def read_flat(paths, route: str | None = None, tz: str = "Europe/Brussels",
+def read_flat(paths, route: str | None = None, tz: str = TIMEZONE,
               columns: dict[str, str] | None = None, ts_unit: str | None = None) -> pl.LazyFrame:
     """Flattened VehiclePositions (CSV / parquet files or globs) -> OBSERVATION LazyFrame.
     ``columns`` overrides the detection (canonical -> source); ``ts_unit`` None = guessed."""

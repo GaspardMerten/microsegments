@@ -10,7 +10,8 @@ from .config import Params, Quality
 from .dirdata import DirData
 
 ALPHA = 0.5              # log2_ratio smoothing
-LINE_HOURS = (6, 23)     # [start, end): window of the line-level reference (same as hotspots.ALLDAY_HOURS)
+LINE_HOURS = (6, 23)     # [start, end): window of the line-level reference and of the persistent hotspot criterion
+FREEFLOW_HOURS = (5, 24)  # [start, end): hours the "freeflow" reference takes its q20 over
 
 
 def _ratio(num: np.ndarray, den: np.ndarray, pi: np.ndarray | None, ok: np.ndarray | None = None):
@@ -62,7 +63,7 @@ def _reference(dd: DirData, s: dict, S: dict | None, pi, opp: np.ndarray, params
     hc = dd.hour_cols
     hours = dd.cols[hc]
     if params.reference == "freeflow":
-        sel = hc[(hours >= 5) & (hours <= 23)]
+        sel = hc[(hours >= FREEFLOW_HOURS[0]) & (hours < FREEFLOW_HOURS[1])]
         with np.errstate(all="ignore"), warnings.catch_warnings():
             warnings.simplefilter("ignore", RuntimeWarning)
             return np.nanquantile(opp[:, sel, :], 0.2, axis=1)

@@ -10,8 +10,10 @@ import re
 
 import polars as pl
 
+from ..config import ID_NORMALISER
 
-def normalise_expr(e: pl.Expr, normaliser: str = "leading_digits") -> pl.Expr:
+
+def normalise_expr(e: pl.Expr, normaliser: str = ID_NORMALISER) -> pl.Expr:
     e = e.cast(pl.Utf8).str.strip_chars()
     if normaliser in (None, "", "none"):
         return e
@@ -22,7 +24,7 @@ def normalise_expr(e: pl.Expr, normaliser: str = "leading_digits") -> pl.Expr:
     return e.str.extract(normaliser, 1)
 
 
-def normalise_py(value, normaliser: str = "leading_digits") -> str | None:
+def normalise_py(value, normaliser: str = ID_NORMALISER) -> str | None:
     """Scalar version of ``normalise_expr``."""
     if value is None:
         return None

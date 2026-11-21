@@ -49,12 +49,12 @@ from .config import Params, Quality, Select
 # DirData, the versions and the estimator live in dirdata / estimate; their names stay importable from here
 from .dirdata import BAND_HOUR, BANDS, DISPLAY_MIN_DAYS, DISPLAY_MIN_SHARE, DirData, _build_dir, _versions  # noqa: F401
 from .dirdata import version_groups  # noqa: F401
-from .estimate import ALPHA, LINE_HOURS, _estimate, _ratio, line_level  # noqa: F401
+from .estimate import ALPHA, FREEFLOW_HOURS, LINE_HOURS, _estimate, _ratio, line_level  # noqa: F401
 from .schema import RESULT, Flag, conform
 from .stats import spearman
 
 PAGE_BANDS = ("am", "midday", "pm", "evening")    # the page's "Période" buttons, in this order
-DAY_HOURS = (6, 21)
+DAY_HOURS = BANDS["day"]
 EXCLUDING = Flag.LOW_COVERAGE | Flag.FROZEN | Flag.LINE_ABSENT | Flag.DEVIATION | Flag.VEHICLE_RATIO
 _REASONS = ((Flag.FROZEN, "frozen"), (Flag.LINE_ABSENT, "line_absent"), (Flag.DEVIATION, "deviation"),
             (Flag.VEHICLE_RATIO, "vehicle_ratio"))
@@ -166,9 +166,9 @@ def analyse(cube: pl.DataFrame, coverage: pl.DataFrame | None = None, passages: 
     day_hours = _day_hours(dates, covA, flA, ex, set(included))
     mains = _mains(pattern_days, segments, included, select)
     hours_out = list(range(select.hours[0], select.hours[1]))
-    internal = set(hours_out) | set(range(*params.reference_hours)) | set(range(DAY_HOURS[0], 23))
+    internal = set(hours_out) | set(range(*params.reference_hours)) | set(range(*LINE_HOURS))
     if params.reference == "freeflow":
-        internal |= set(range(5, 24))
+        internal |= set(range(*FREEFLOW_HOURS))
     hours = np.array(sorted(internal), dtype=np.int64)
     cols = np.concatenate([hours, np.array(list(BAND_HOUR.values()), dtype=np.int64)])
     seg = segments.select("pattern_uid", "seg_idx", "link_idx", "link_key", "seg_key", "x0_m", "len_m", "zone")
@@ -278,6 +278,12 @@ def _reason(cov, fl, exd, quality) -> str:
     return max(votes, key=votes.get) if votes else "low_coverage"
 
 
+def day_count_flags(n_days, n_included: int, min_days: int) -> np.ndarray:
+    """FEW_DAYS / PARTIAL_VERSIONS of segments or links valid on ``n_days`` of the ``n_included`` included days."""
+    n_days = np.asarray(n_days)
+    return np.where(n_days < min_days, Flag.FEW_DAYS, 0) | np.where(n_days < n_included, Flag.PARTIAL_VERSIONS, 0)
+
+
 def _result(an: Analysis) -> pl.DataFrame:
     frames = []
     out_cols_label = set(an.hours) | set(BAND_HOUR.values())
@@ -287,8 +293,7 @@ def _result(an: Analysis) -> pl.DataFrame:
         est = an.estimate(dirid)
         ci = np.array([i for i, c in enumerate(dd.cols) if int(c) in out_cols_label])
         n_days = dd.V.sum(0)
-        D = len(dd.days)
-        fl = np.where(n_days < an.quality.min_days, Flag.FEW_DAYS, 0) | np.where(n_days < D, Flag.PARTIAL_VERSIONS, 0)
+        fl = day_count_flags(n_days, len(dd.days), an.quality.min_days)
         for u, ks in dd.pattern_segs.items():
             nk, nc = len(ks), len(ci)
             def g(name):

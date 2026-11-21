@@ -35,14 +35,21 @@ from dataclasses import dataclass
 import numpy as np
 import polars as pl
 
-from .estimate import running_level
-from .metrics import BAND_HOUR, BANDS, Analysis, DirData
+from .estimate import LINE_HOURS, running_level
+from .metrics import BAND_HOUR, BANDS, DAY_HOURS, Analysis, DirData
 from .schema import HOTSPOT, conform
 from .stats import bh, boot_test, bootstrap_weights
 
 PEAK_BANDS = ("am", "pm")
-ALLDAY_HOURS = (6, 23)      # [start, end): window of the persistent criterion, evening included
+ALLDAY_HOURS = LINE_HOURS   # [start, end): window of the persistent criterion, evening included
 MIN_HOTSPOT_DAYS = 5        # floor under quality.min_days: below this a day bootstrap is meaningless
+# defaults shared by bin_stats, hotspots and compare
+THETA_S = 2.0               # smallest excess that matters, seconds per passage
+FDR_Q = 0.1                 # Benjamini-Hochberg level
+CI_LEVEL = 0.95
+MIN_PERSISTENCE = 0.6       # share of the days with a positive excess
+MIN_HOUR_SHARE = 0.75       # persistent criterion: share of the all-day hours above theta
+MIN_REFERENCE_SHARE = 0.5   # persistent criterion: share of the reference (evening) hours above theta
 
 
 @dataclass
@@ -86,9 +93,9 @@ class BinStats:
     p_pas: np.ndarray | None = None
 
 
-def bin_stats(an: Analysis, direction_id: int, *, B: int | None = None, theta_s: float = 2.0, q: float = 0.1,
-              level: float = 0.95, min_persistence: float = 0.6, seed: int = 0, stratified: bool = True,
-              chunk: int = 50, theta_persistent_s: float | None = None, min_hour_share: float = 0.75,
+def bin_stats(an: Analysis, direction_id: int, *, B: int | None = None, theta_s: float = THETA_S, q: float = FDR_Q,
+              level: float = CI_LEVEL, min_persistence: float = MIN_PERSISTENCE, seed: int = 0, stratified: bool = True,
+              chunk: int = 50, theta_persistent_s: float | None = None, min_hour_share: float = MIN_HOUR_SHARE,
               persistent: bool = True) -> BinStats:
     dd = an.dirs[direction_id]
     B = an.params.bootstrap if B is None else B
@@ -200,7 +207,8 @@ def _persistent_stats(st: BinStats, an, est, X, pcols, p_draws, p_draws_h, runni
         ev_share = np.where(ok_h[ev].sum(0) > 0, above[ev].sum(0) / np.maximum(ok_h[ev].sum(0), 1), np.nan) \
             if ev.any() else np.ones(len(ks))
     reject = bh(p, q)
-    cand = running & (lo > theta) & (pers >= min_persistence) & reject & (share >= min_hour_share) & (ev_share >= 0.5)
+    cand = (running & (lo > theta) & (pers >= min_persistence) & reject & (share >= min_hour_share)
+            & (ev_share >= MIN_REFERENCE_SHARE))
     st.p_hours, st.p_level, st.p_x, st.p_xh = hrs, m, xa, xh
     st.p_draws, st.p_draws_h, st.p_daily = p_draws, p_draws_h, daily
     st.p_ci_lo, st.p_ci_hi, st.p_reject, st.p_persistence = lo, hi, reject, pers
@@ -222,44 +230,55 @@ def bins_frame(st: BinStats) -> pl.DataFrame:
     }, nan_to_null=True)
 
 
-def seg_hours(st: BinStats) -> list[set[int]]:
-    """Hours per segment that pass the temporal rule (≥ 2 adjacent candidate hours, or a whole band)."""
-    hcols = np.flatnonzero(st.cols >= 0)
-    hrs = st.cols[hcols]
+def retained_hours(labels: np.ndarray, flagged: np.ndarray, bands: tuple[str, ...]) -> list[set[int]]:
+    """The temporal rule. ``labels`` (H,): hours, bands as their negative ``BAND_HOUR``; ``flagged`` (H, K) bool.
+    Per segment, the hours flagged together with an adjacent hour, plus every hour of a flagged band of ``bands``."""
+    hcols = np.flatnonzero(labels >= 0)
+    hrs = labels[hcols]
+    band_rows = [(np.flatnonzero(labels == BAND_HOUR[b]), BANDS[b]) for b in bands]
     out = []
-    for j in range(st.x.shape[1]):
-        c = st.candidate[hcols, j]
+    for j in range(flagged.shape[1]):
+        c = flagged[hcols, j]
         keep: set[int] = set()
-        for i in range(len(hrs)):
-            if not c[i]:
-                continue
+        for i in np.flatnonzero(c):
             prev = i > 0 and c[i - 1] and hrs[i - 1] == hrs[i] - 1
             nxt = i + 1 < len(hrs) and c[i + 1] and hrs[i + 1] == hrs[i] + 1
             if prev or nxt:
                 keep.add(int(hrs[i]))
-        for b in PEAK_BANDS:
-            bi = np.flatnonzero(st.cols == BAND_HOUR[b])
-            if len(bi) and st.candidate[bi[0], j]:
-                a, z = BANDS[b]
-                keep |= {h for h in range(a, z) if h in set(hrs.tolist())}
+        for rows, (start, end) in band_rows:
+            if len(rows) and flagged[rows[0], j]:
+                keep |= {int(h) for h in hrs if start <= h < end}
         out.append(keep)
     return out
 
 
-def stretches(st: BinStats, gap: int = 1) -> list[tuple[int, int, set[int]]]:
-    """[(j0, j1, hours)] in display order (inclusive), merged with a ``gap``-bin tolerance, split at zones."""
-    hs = seg_hours(st)
-    out: list[list] = []
-    for j, h in enumerate(hs):
+def _continues_run(zone: np.ndarray, j_last: int, j: int, gap: int) -> bool:
+    """Bin ``j`` extends the run ending at ``j_last``: at most ``gap`` bins in between, one zone kind throughout."""
+    return j - j_last <= gap + 1 and all(zone[i] == zone[j] for i in range(j_last, j + 1))
+
+
+def merge_runs(hours: list[set[int]], zone: np.ndarray, gap: int) -> list[list]:
+    """Runs [j0, j1, hours] (inclusive) of the segments with retained hours, bridging ``gap`` bins within one zone kind."""
+    runs: list[list] = []
+    for j, h in enumerate(hours):
         if not h:
             continue
-        if out:
-            j0, j1, hh = out[-1]
-            if j - j1 <= gap + 1 and all(st.zone[i] == st.zone[j] for i in range(j1, j + 1)):
-                out[-1] = [j0, j, hh | h]
-                continue
-        out.append([j, j, set(h)])
-    return [tuple(s) for s in out]
+        if runs and _continues_run(zone, runs[-1][1], j, gap):
+            runs[-1][1] = j
+            runs[-1][2] |= h
+        else:
+            runs.append([j, j, set(h)])
+    return runs
+
+
+def seg_hours(st: BinStats) -> list[set[int]]:
+    """Hours per segment that pass the temporal rule (≥ 2 adjacent candidate hours, or a whole band)."""
+    return retained_hours(st.cols, st.candidate, PEAK_BANDS)
+
+
+def stretches(st: BinStats, gap: int = 1) -> list[tuple[int, int, set[int]]]:
+    """[(j0, j1, hours)] in display order (inclusive), merged with a ``gap``-bin tolerance, split at zones."""
+    return [tuple(run) for run in merge_runs(seg_hours(st), st.zone, gap)]
 
 
 def persistent_stretches(st: BinStats, gap: int = 1) -> list[tuple[int, int, set[int]]]:
@@ -269,7 +288,7 @@ def persistent_stretches(st: BinStats, gap: int = 1) -> list[tuple[int, int, set
         return []
     out: list[list] = []
     for j in np.flatnonzero(st.p_candidate):
-        if out and j - out[-1][1] <= gap + 1 and all(st.zone[i] == st.zone[j] for i in range(out[-1][1], j + 1)):
+        if out and _continues_run(st.zone, out[-1][1], j, gap):
             out[-1][1] = j
         else:
             out.append([j, j])
@@ -288,7 +307,7 @@ def _groups(st: BinStats, a: list, b: list, gap: int) -> list[tuple[int, int, se
     items = sorted([(j0, j1, set(h), set()) for j0, j1, h in a] + [(j0, j1, set(), set(h)) for j0, j1, h in b])
     out: list[list] = []
     for j0, j1, ha, hb in items:
-        if out and j0 - out[-1][1] <= gap + 1 and all(st.zone[i] == st.zone[j0] for i in range(min(out[-1][1], j0), j0 + 1)):
+        if out and _continues_run(st.zone, out[-1][1], j0, gap):
             g = out[-1]
             g[1] = max(g[1], j1)
             g[2] |= ha
@@ -317,11 +336,11 @@ HOTSPOT_EXTRA = {"excess_obs_per_day": pl.Float32, "fixed_score": pl.Float32, "p
                  "peak_hours": pl.List(pl.Int8)}
 
 
-def hotspots(an: Analysis, *, B: int | None = None, theta_s: float = 2.0, q: float = 0.1, level: float = 0.95,
-             min_persistence: float = 0.6, gap: int = 1, f_min: float = 1.5, peak_ratio: float = 2.0,
-             seed: int = 0, stratified: bool = True, links: pl.DataFrame | None = None,
-             stats: dict[int, BinStats] | None = None, theta_persistent_s: float | None = None,
-             min_hour_share: float = 0.75, persistent: bool = True, return_status: bool = False):
+def hotspots(an: Analysis, *, B: int | None = None, theta_s: float = THETA_S, q: float = FDR_Q,
+             level: float = CI_LEVEL, min_persistence: float = MIN_PERSISTENCE, gap: int = 1,
+             f_min: float = 1.5, peak_ratio: float = 2.0, seed: int = 0, stratified: bool = True,
+             links: pl.DataFrame | None = None, stats: dict[int, BinStats] | None = None, theta_persistent_s: float | None = None,
+             min_hour_share: float = MIN_HOUR_SHARE, persistent: bool = True, return_status: bool = False):
     """Hotspot stretches for every direction of ``an`` (schema.HOTSPOT + HOTSPOT_EXTRA columns).
     ``links`` (schema.LINK) names the stops.
 
@@ -375,7 +394,7 @@ def _describe(an, st: BinStats, groups, names, level, f_min, peak_ratio_min) -> 
     hcols = np.flatnonzero(st.cols >= 0)
     hrs = st.cols[hcols]
     hours_all = dd.cols[dd.hour_cols]
-    day_sel = dd.hour_cols[(hours_all >= 6) & (hours_all <= 20)]
+    day_sel = dd.hour_cols[(hours_all >= DAY_HOURS[0]) & (hours_all < DAY_HOURS[1])]
     opp_day = st.est["all"]["obs_per_passage"][day_sel]                       # (Hd, Kd)
     cand = np.zeros(len(st.ks), bool)
     for g in groups:

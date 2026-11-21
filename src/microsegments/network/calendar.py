@@ -175,8 +175,8 @@ class GtfsSource:
     @classmethod
     def from_config(cls, gtfs) -> GtfsSource:
         """From a ``config.Gtfs`` (``path``, ``dated`` or ``index``)."""
-        if getattr(gtfs, "index", None):
-            return cls(feeds=feeds_from_index(gtfs.index, getattr(gtfs, "feeds_dir", None)), route_key=gtfs.route_key)
+        if gtfs.index:
+            return cls(feeds=feeds_from_index(gtfs.index, gtfs.feeds_dir), route_key=gtfs.route_key)
         if gtfs.dated:
             return cls(dated=gtfs.dated, route_key=gtfs.route_key)
         return cls(gtfs.path, route_key=gtfs.route_key)

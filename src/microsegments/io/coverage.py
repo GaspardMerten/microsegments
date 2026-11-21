@@ -19,6 +19,7 @@ import datetime as dt
 import numpy as np
 import polars as pl
 
+from ..config import GAP_CAP_S, MAX_FROZEN_S, MIN_HOUR_COVERAGE, SERVICE_DAY_START, TICK_S, TIMEZONE
 from ..schema import COVERAGE, SNAPSHOT, UTC, Flag
 from .timeutil import add_local_time, parse_hhmm, utc_offset_s
 
@@ -59,9 +60,9 @@ def _hour_table(t: np.ndarray, value: np.ndarray, name: str, tz: str, sds: str) 
             .agg(pl.col(name).sum()))
 
 
-def coverage(snapshots: pl.DataFrame | pl.LazyFrame, tz: str = "Europe/Brussels",
-             service_day_start: str = "04:00", tick_s: float = 20.0, gap_cap_s: float = 40.0,
-             max_frozen_s: float = 300.0, min_coverage: float = 0.8,
+def coverage(snapshots: pl.DataFrame | pl.LazyFrame, tz: str = TIMEZONE,
+             service_day_start: str = SERVICE_DAY_START, tick_s: float = TICK_S, gap_cap_s: float = GAP_CAP_S,
+             max_frozen_s: float = MAX_FROZEN_S, min_coverage: float = MIN_HOUR_COVERAGE,
              dates: tuple[dt.date, dt.date] | None = None) -> pl.DataFrame:
     """SNAPSHOT -> COVERAGE, one row per service date x hour of the service day (24 rows per date,
     from the service-day start hour, e.g. 4..27), zero-filled where the feed was silent.

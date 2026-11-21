@@ -11,6 +11,8 @@ from .. import schema
 from ..io.timeutil import add_local_time
 from ..network.patterns import Network
 
+AT_STOP_M = 10.0    # a located fix within this distance of a stop gets the at-stop flag
+
 
 @dataclass
 class Placed:

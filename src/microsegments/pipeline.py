@@ -8,11 +8,10 @@ observations -> coverage -> network -> place -> passages -> segments -> count ->
 from __future__ import annotations
 
 import datetime as dt
-import inspect
 import json
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -26,25 +25,14 @@ from .io import (
     read_snapshots,
     snapshots_from_observations,
 )
+from .hotspots import MIN_HOTSPOT_DAYS, hotspot_status
+from .hotspots import hotspots as find_hotspots
 from .io.timeutil import add_local_time
+from .locate import place
 from .metrics import Analysis, analyse
 from .network import GtfsSource, build_network
 from .segments import segment
-
-from .hotspots import MIN_HOTSPOT_DAYS  # noqa: F401  (re-exported; floor under quality.min_days)
-
-
-def _locate():
-    """``locate.place`` and ``tracks.passages`` (None if those modules are not available)."""
-    try:
-        from .locate import place
-    except ImportError:
-        place = None
-    try:
-        from .tracks import passages
-    except ImportError:
-        passages = None
-    return place, passages
+from .tracks import passages
 
 
 @dataclass
@@ -74,7 +62,6 @@ class Prepared:
 
     def coverage_fn(self) -> Callable[[float], pl.DataFrame]:
         """``f(gap_cap_s) -> COVERAGE`` recomputed from the snapshots (``tune.sensitivity`` gap-cap variants)."""
-        from dataclasses import replace
         dates = _dates(self.cfg, self.observations)
         rng = (min(dates), max(dates)) if dates else None
 
@@ -102,7 +89,7 @@ class RunResult(Prepared):
         kw.setdefault("mode", self.mode)
         kw.setdefault("route_color", self.colors[0])
         kw.setdefault("route_text_color", self.colors[1])
-        kw.setdefault("names", getattr(getattr(self.cfg, "report", None), "names", None))
+        kw.setdefault("names", self.cfg.report.names)
         return to_contract(self.analysis, self.network, self.segments, self.hotspots, **kw)
 
     def export(self, path, **kw) -> Path:
@@ -222,23 +209,9 @@ def network_for(source: GtfsSource, route: str, dates, route_key: str = "route_s
                    registry=net.registry, missing_dates=sorted(set(net.missing_dates) - set(proxy)))
 
 
-def _call(fn, *args, **kw):
-    """Call ``fn`` with the keyword arguments it accepts."""
-    try:
-        sig = inspect.signature(fn).parameters
-    except (TypeError, ValueError):
-        return fn(*args, **kw)
-    if any(p.kind == p.VAR_KEYWORD for p in sig.values()):
-        return fn(*args, **kw)
-    return fn(*args, **{k: v for k, v in kw.items() if k in sig})
-
-
 def prepare(cfg: Config, *, log: Callable[[str], None] | None = None) -> Prepared:
     """Read, cover, build the network, place and count passages."""
     say = log or (lambda s: None)
-    place, passages_fn = _locate()
-    if place is None:
-        raise ImportError("microsegments.locate.place is not available")
     if not cfg.select.route:
         raise ValueError("select.route is required")
     tm: dict[str, float] = {}
@@ -262,20 +235,16 @@ def prepare(cfg: Config, *, log: Callable[[str], None] | None = None) -> Prepare
     say(f"network: {net.patterns.height} patterns over {len(net.dates)} dates")
     t = time.perf_counter()
     res = place(obs, net, cfg)
-    placed = getattr(res, "frame", res)
-    placed = placed.collect() if isinstance(placed, pl.LazyFrame) else placed
+    placed = res.frame
     tm["place"] = time.perf_counter() - t
     say(f"placed: {placed.height:,} rows")
     t = time.perf_counter()
     events = _events(cfg)
-    pas = None
-    if passages_fn is not None:
-        pas = _call(passages_fn, res, net, events, tz=cfg.input.timezone,
-                    id_normaliser=cfg.input.linear.id_normaliser)
+    pas = passages(res, net, events, tz=cfg.input.timezone, id_normaliser=cfg.input.linear.id_normaliser)
     tm["passages"] = time.perf_counter() - t
     per_vehicle = bool(obs["vehicle_id"].null_count() < obs.height / 2) if "vehicle_id" in obs.columns else False
     return Prepared(cfg=cfg, observations=obs, snapshots=snaps, coverage=cov, network=net, placed=placed,
-                    passages=pas, events=events, place_report=dict(getattr(res, "report", {}) or {}),
+                    passages=pas, events=events, place_report=dict(res.report),
                     per_vehicle=per_vehicle, timings=tm, mode=_route_mode(source, cfg.select.route, net),
                     colors=_route_colors(source, cfg.select.route, net))
 
@@ -322,15 +291,13 @@ def run(cfg: Config | str | Path, *, prepared: Prepared | None = None, hotspots:
     say(f"analysis: {len(an.days)} days included, {an.excluded_days.height} excluded")
     hs, hs_status = None, "not_computed"
     if hotspots:
-        from .hotspots import hotspot_status
-        from .hotspots import hotspots as find
         ok, hs_status = hotspot_status(an)
         if not ok:
             say(f"hotspots skipped: {hs_status} (quality.min_days, floor {MIN_HOTSPOT_DAYS})")
         else:
             t = time.perf_counter()
             kw = {"B": p.bootstrap, **(hotspot_kw or {})}
-            hs, hs_status = find(an, links=pre.network.links, return_status=True, **kw)
+            hs, hs_status = find_hotspots(an, links=pre.network.links, return_status=True, **kw)
             tm["hotspots"] = time.perf_counter() - t
             say(f"hotspots: {hs.height}")
     base = {f.name: getattr(pre, f.name) for f in Prepared.__dataclass_fields__.values()}

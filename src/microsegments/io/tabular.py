@@ -11,12 +11,13 @@ extension: STIB raw JSON (``.json``), STIB compact parquet (``kind = "stib"``), 
 from __future__ import annotations
 
 import glob
+import re
 from pathlib import Path
 
 import polars as pl
 
 from .. import schema
-from ..config import Config
+from ..config import ID_NORMALISER, TIMEZONE, Config
 from ..schema import OBSERVATION
 from .ids import normalise_expr
 from .timeutil import add_local_time, service_day_bounds, to_utc_expr
@@ -67,11 +68,10 @@ def scan_table(files: list[str], fmt: str = "auto") -> pl.LazyFrame:
     return pl.concat(frames, how="diagonal_relaxed")
 
 
-def parse_ts(lf: pl.LazyFrame, col: str = "ts", unit: str = "s", tz: str = "Europe/Brussels") -> pl.LazyFrame:
+def parse_ts(lf: pl.LazyFrame, col: str = "ts", unit: str = "s", tz: str = TIMEZONE) -> pl.LazyFrame:
     """Turn ``col`` into ``schema.UTC`` whatever its dtype (see module doc)."""
     dtype = lf.collect_schema()[col]
     if dtype == pl.Utf8:
-        import re
         first = lf.select(pl.col(col)).drop_nulls().head(1).collect()
         sample = (first[col][0] if len(first) else "").strip()
         if re.fullmatch(r"-?\d+(\.\d+)?", sample):   # numbers stored as text
@@ -88,7 +88,7 @@ def parse_ts(lf: pl.LazyFrame, col: str = "ts", unit: str = "s", tz: str = "Euro
 
 
 def normalise_frame(lf: pl.LazyFrame, columns: dict[str, str] | None = None, ts_unit: str = "s",
-                    tz: str = "Europe/Brussels", id_normaliser: str = "leading_digits",
+                    tz: str = TIMEZONE, id_normaliser: str = ID_NORMALISER,
                     route: str | None = None) -> pl.LazyFrame:
     """Rename (canonical -> source mapping), parse time, normalise ids, filter/fill route, conform."""
     columns = dict(columns or {})

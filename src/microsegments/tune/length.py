@@ -5,10 +5,11 @@ from __future__ import annotations
 import numpy as np
 import polars as pl
 
-from ..aggregate import count, link_totals
+from ..aggregate import count, link_totals, per_vehicle_grid
 from ..config import Params, Quality, Select
+from ..dirdata import dense_sums
 from ..hotspots import BinStats, bin_stats, stretches
-from ..metrics import BAND_HOUR, Analysis, analyse
+from ..metrics import BAND_HOUR, DAY_HOURS, Analysis, analyse
 from .common import SegmentFn, TuneResult, _peak_cols, _split_weights, _tol_jaccard
 
 
@@ -63,14 +64,7 @@ def _overlap(an: Analysis, dirid: int, fine: pl.DataFrame):
 
 
 def _fine_counts(cube_f: pl.DataFrame, dd, keys: np.ndarray) -> np.ndarray:
-    D, H, J = len(dd.days), len(dd.hours), len(keys)
-    days_df = pl.DataFrame({"service_date": dd.days.astype("datetime64[D]"), "_d": np.arange(D)})
-    hours_df = pl.DataFrame({"hour": dd.hours.astype(np.int8), "_h": np.arange(H)})
-    keys_df = pl.DataFrame({"seg_key": keys.tolist(), "_k": np.arange(J)}, schema={"seg_key": pl.Utf8, "_k": pl.Int64})
-    c = (cube_f.select("service_date", pl.col("hour").cast(pl.Int8), "seg_key", "obs")
-         .join(days_df, on="service_date").join(hours_df, on="hour").join(keys_df, on="seg_key"))
-    flat = (c["_d"].to_numpy() * H + c["_h"].to_numpy()) * J + c["_k"].to_numpy()
-    return np.bincount(flat, weights=c["obs"].to_numpy().astype(float), minlength=D * H * J).reshape(D, H, J)
+    return dense_sums(cube_f, "seg_key", keys, pl.col("obs"), dd.days.astype("datetime64[D]"), dd.hours)
 
 
 def _loo_deviance(an: Analysis, dirid: int, Y: np.ndarray, ov) -> np.ndarray:
@@ -113,7 +107,7 @@ def _split_half(an: Analysis, dirid: int, n_splits: int, rng) -> tuple[float, fl
     ln = dd.seg_len[ks]
     hc = dd.hour_cols
     hrs = dd.cols[hc]
-    ci = hc[(hrs >= 6) & (hrs <= 20)]
+    ci = hc[(hrs >= DAY_HOURS[0]) & (hrs < DAY_HOURS[1])]
     dcol = int(np.flatnonzero(dd.cols == BAND_HOUR["day"])[0])
     rel, snr, rex = [], [], []
     for _ in range(n_splits):
@@ -188,7 +182,6 @@ def segment_length(placed: pl.DataFrame, segment_fn: SegmentFn,
     params = params or Params()
     hotspot_kw = hotspot_kw or {}
     if per_vehicle:  # grid once, then every L counts the same rows
-        from ..aggregate import per_vehicle_grid
         placed = per_vehicle_grid(placed, params.tick_s, params.per_vehicle)
     rows, devs, base_tot = [], {}, None
     fine = cube_f = None

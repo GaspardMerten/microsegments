@@ -101,3 +101,29 @@ def test_by_trip_first_pattern_in_trips_order():
     for _ in range(5):
         choice, how, _ = _by_trip(x, trips, V, cands)
         assert (choice == 1).all() and (how == "trip").all()
+
+
+def test_trip_fix_out_of_reach_is_off_pattern(sim_net):
+    """A fix with a known trip_id but no position near the trip's pattern (feeds report 0 / 0) used to be
+    placed with a NaN position and counted; the passage step then failed on its NaN crossing times."""
+    from microsegments.tracks import passages
+    sim, net = sim_net
+    lost = pl.int_range(pl.len()) % 7 == 0
+    obs = sim.observations.with_columns(pl.when(lost).then(0.0).otherwise(pl.col("lat")).alias("lat"),
+                                        pl.when(lost).then(0.0).otherwise(pl.col("lon")).alias("lon"))
+    r = place_latlon(obs, net, tz=sim.tz)
+    n_lost = (sim.observations.height + 6) // 7
+    assert r.report["off_pattern"] == n_lost and r.report["by_trip"] == sim.observations.height - n_lost
+    assert r.frame.height == sim.observations.height - n_lost
+    assert not r.frame["s_m"].is_nan().any() and not r.frame["pos_m"].is_nan().any()
+    assert passages(r, net, tz=sim.tz)["n"].sum() > 0
+
+
+def test_nan_coordinates_are_no_position(sim_net):
+    """NaN lat / lon (parquet feeds) are reported as no_position like nulls; they used to raise in the index."""
+    sim, net = sim_net
+    lost = pl.int_range(pl.len()) % 5 == 0
+    obs = sim.observations.with_columns(pl.when(lost).then(float("nan")).otherwise(pl.col("lat")).alias("lat"))
+    r = place_latlon(obs, net, tz=sim.tz)
+    assert r.report["no_position"] == (sim.observations.height + 4) // 5
+    assert r.frame.height == sim.observations.height - r.report["no_position"]

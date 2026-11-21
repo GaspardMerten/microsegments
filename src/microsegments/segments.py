@@ -35,13 +35,14 @@ import numpy as np
 import polars as pl
 
 from . import schema
+from .config import SEGMENT_M, STOP_ZONE_M
 from .network.geometry import cut
 
 SLIVER_M = 1.0
 
 
 # ---------------------------------------------------------------- per-link grids
-def link_edges(len_m: float, length: float = 30.0, phase: float = 0.0,
+def link_edges(len_m: float, length: float = SEGMENT_M, phase: float = 0.0,
                grid: Literal["equal", "fixed"] = "equal") -> np.ndarray:
     """Bin edges ``[0, ..., len_m]`` of one link (see module docstring)."""
     len_m = float(len_m)
@@ -126,9 +127,9 @@ def _links_table(network_or_links) -> pl.DataFrame:
     return links
 
 
-def segment(network_or_links, length: float = 30.0, phase: float = 0.0,
+def segment(network_or_links, length: float = SEGMENT_M, phase: float = 0.0,
             grid: Literal["equal", "fixed", "adaptive", "stops"] = "equal",
-            stop_zone: tuple[float, float] = (30.0, 60.0), *,
+            stop_zone: tuple[float, float] = STOP_ZONE_M, *,
             patterns: list[str] | None = None,
             zones: pl.DataFrame | None = None,
             breaks: dict[str, np.ndarray] | None = None,

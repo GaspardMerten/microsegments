@@ -33,7 +33,9 @@ import numpy as np
 import polars as pl
 
 from . import schema
+from .config import ID_NORMALISER, TIMEZONE
 from .io.ids import normalise_expr, normalise_py
+from .io.timeutil import service_hour_expr
 from .schema import Flag
 
 GHOST_S = 300.0
@@ -42,6 +44,7 @@ VMAX_MS = 25.0
 STANDING_S = 100.0
 LINE_STEP_M = 10.0
 LINE_OFFSET_M = 5.0
+LINE_STOP_MARGIN_M = 10.0   # counting lines closer than this to a link's stops are not used
 RESET_M = 100.0
 STALE_S = 45.0
 
@@ -184,10 +187,10 @@ def _standing_start(tracks: list[list[int]], t: list, s: list, standing: np.ndar
 
 
 # ---------------------------------------------------------------- crossings of counting lines
-def _service_hour(df: pl.DataFrame, t_col: str, tz: str) -> pl.Expr:
+def _service_hour(t_col: str, tz: str) -> pl.Expr:
     local = pl.from_epoch((pl.col(t_col) * 1e6).cast(pl.Int64), time_unit="us").dt.replace_time_zone("UTC") \
         .dt.convert_time_zone(tz).dt.replace_time_zone(None)
-    return ((local - pl.col("service_date").cast(pl.Datetime("us"))).dt.total_seconds() // 3600).cast(pl.Int8)
+    return service_hour_expr(local, pl.col("service_date"))
 
 
 def crossings(placed: pl.DataFrame, *, ghost_s: float = GHOST_S, reset_m: float = RESET_M,
@@ -256,18 +259,18 @@ def _line_selection(stops_s: np.ndarray, lines: np.ndarray) -> list[np.ndarray]:
         lo, hi = stops_s[i], stops_s[i + 1]
         mid = (lo + hi) / 2
         if i == 0 and n > 1:
-            sel = (lines > mid) & (lines < hi - 10)
+            sel = (lines > mid) & (lines < hi - LINE_STOP_MARGIN_M)
         elif i == n - 1 and n > 1:
-            sel = (lines > lo + 10) & (lines <= mid)
+            sel = (lines > lo + LINE_STOP_MARGIN_M) & (lines <= mid)
         else:
-            sel = (lines > lo + 10) & (lines < hi - 10)
+            sel = (lines > lo + LINE_STOP_MARGIN_M) & (lines < hi - LINE_STOP_MARGIN_M)
         if not sel.any():
             sel = (lines > lo) & (lines < hi)
         out.append(np.flatnonzero(sel))
     return out
 
 
-def feed_passages(placed: pl.DataFrame, net, *, tz: str = "Europe/Brussels", ghost_s: float = GHOST_S,
+def feed_passages(placed: pl.DataFrame, net, *, tz: str = TIMEZONE, ghost_s: float = GHOST_S,
                   reset_m: float = RESET_M, extend_short: bool = True) -> pl.DataFrame:
     """Median line crossings per (service_date, hour, pattern_uid, link_key) -> column n_feed."""
     from .locate.common import pattern_infos
@@ -276,7 +279,7 @@ def feed_passages(placed: pl.DataFrame, net, *, tz: str = "Europe/Brussels", gho
                   "n_feed": pl.Float64}
     if not cr.height:
         return pl.DataFrame(schema=out_schema)
-    cr = cr.with_columns(_service_hour(cr, "t", tz).alias("hour"))
+    cr = cr.with_columns(_service_hour("t", tz).alias("hour"))
     cnt = cr.group_by("pattern_uid", "service_date", "hour", "line").agg(pl.len().alias("n"))
     infos = pattern_infos(net)
     parts = []
@@ -321,7 +324,7 @@ def _link_keys_by_date(net, dates, id_normaliser: str):
     return dv.select("service_date", "_ver"), tab
 
 
-def event_passages(events, net, *, tz: str = "Europe/Brussels", id_normaliser: str = "leading_digits",
+def event_passages(events, net, *, tz: str = TIMEZONE, id_normaliser: str = ID_NORMALISER,
                    compat: bool = False) -> pl.DataFrame:
     """Trips per (service_date, hour, link_key) from STOP_EVENT rows -> column n_events.
     ``compat``: dated at A as in the prototype (regression tests)."""
@@ -348,7 +351,7 @@ def event_passages(events, net, *, tz: str = "Europe/Brussels", id_normaliser: s
                    & (pl.col("l") >= pl.col("k")))
     mid = [] if compat else [(pl.col("e") + pl.col("eb")) / 2]
     lk = lk.with_columns(pl.coalesce(*mid, "e", "eb").alias("tt")).filter(pl.col("tt").is_not_null())
-    lk = lk.with_columns(_service_hour(lk, "tt", tz).alias("hour"))
+    lk = lk.with_columns(_service_hour("tt", tz).alias("hour"))
     dv, tab = _link_keys_by_date(net, lk["service_date"].unique().to_list(), id_normaliser)
     lk = lk.join(dv, on="service_date", how="left").join(tab, on=["_ver", "a", "b"], how="inner")
     return (lk.group_by("service_date", "hour", "link_key")
@@ -357,8 +360,8 @@ def event_passages(events, net, *, tz: str = "Europe/Brussels", id_normaliser: s
 
 
 # ---------------------------------------------------------------- combined
-def passages(placed, net, events=None, mode: str = "auto", *, tz: str = "Europe/Brussels",
-             id_normaliser: str = "leading_digits", compat: bool = False) -> pl.DataFrame:
+def passages(placed, net, events=None, mode: str = "auto", *, tz: str = TIMEZONE,
+             id_normaliser: str = ID_NORMALISER, compat: bool = False) -> pl.DataFrame:
     """PASSAGES per (service_date, hour, link_key).
 
     ``placed``: Placed or PLACED frame. ``mode``: "auto" (feed tracks + events when given, n = max),

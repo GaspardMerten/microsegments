@@ -45,10 +45,11 @@ from collections import Counter
 
 import polars as pl
 
-from ..config import Params
+from ..config import ID_NORMALISER, SERVICE_DAY_START, TIMEZONE, Params
 from ..io.ids import normalise_py
 from ..schema import Flag
 from .common import (
+    AT_STOP_M,
     PatInfo,
     Placed,
     Version,
@@ -58,7 +59,6 @@ from .common import (
     prepare_obs,
 )
 
-AT_STOP_M = 10.0
 SW_END_FRAC = 0.75
 FLEN_Q = 0.995
 _NULL = "\x00"
@@ -199,8 +199,8 @@ def feed_lengths(rows: pl.DataFrame, links: pl.DataFrame, q: float = FLEN_Q, min
 
 
 def place_linear(obs, net, params: Params | None = None, *, feed_length="auto",
-                 terminus_aliases: dict[str, str] | None = None, tz: str = "Europe/Brussels",
-                 service_day_start: str = "04:00", id_normaliser: str = "leading_digits",
+                 terminus_aliases: dict[str, str] | None = None, tz: str = TIMEZONE,
+                 service_day_start: str = SERVICE_DAY_START, id_normaliser: str = ID_NORMALISER,
                  at_stop_m: float = AT_STOP_M, flen_min_rows: int = 20, compat: bool = False) -> Placed:
     """Place linear observations (``stop_id`` + ``dist_m`` [+ ``terminus_id`` / ``direction_id``]).
 

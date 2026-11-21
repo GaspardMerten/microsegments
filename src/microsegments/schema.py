@@ -194,8 +194,8 @@ HOTSPOT = {
     "hours": pl.List(pl.Int8),
     "peak_hour": pl.Int8,
     "excess_per_passage": pl.Float32,      # summed over the stretch, in observations per vehicle
-    "ci_lo": pl.Float32,
-    "ci_hi": pl.Float32,
+    "ci_lo": pl.Float32,                   # bootstrap interval of excess_per_passage, same unit (observations
+    "ci_hi": pl.Float32,                   # per vehicle, not seconds: x tick_s for seconds)
     "persistence": pl.Float32,   # share of days with positive excess
     "n_days": pl.UInt16,
 }

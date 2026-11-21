@@ -33,7 +33,7 @@ import polars as pl
 
 from .. import schema
 from .calendar import GtfsSource, _as_date, active_services
-from .geometry import shape_slices
+from .geometry import as_coords, dedupe, shape_slices
 from .keys import KeyRegistry
 
 KIND_ORDER = {"main": 0, "short": 1, "detour": 2, "other": 3}
@@ -54,10 +54,8 @@ VERSIONS_SCHEMA = {
 
 
 def pattern_uid(stop_ids: list[str], coords) -> str:
-    c = np.round(np.asarray(coords, dtype=np.float64).reshape(-1, 2), 4)
-    keep = np.ones(len(c), dtype=bool)
-    keep[1:] = np.any(np.diff(c, axis=0) != 0, axis=1)
-    txt = "|".join(stop_ids) + "#" + ";".join(f"{x:.4f},{y:.4f}" for x, y in c[keep])
+    c = dedupe(np.round(as_coords(coords), 4))
+    txt = "|".join(stop_ids) + "#" + ";".join(f"{x:.4f},{y:.4f}" for x, y in c)
     return hashlib.sha1(txt.encode()).hexdigest()[:10]
 
 

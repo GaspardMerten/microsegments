@@ -17,12 +17,13 @@ from __future__ import annotations
 import numpy as np
 import polars as pl
 
+from .config import TICK_S
 from .schema import CUBE, conform
 
 _SCALE = 1e7  # metres; composite sort key = group * _SCALE + position (links are far shorter)
 
 
-def thin(placed: pl.DataFrame, tick_s: float = 20.0) -> pl.DataFrame:
+def thin(placed: pl.DataFrame, tick_s: float = TICK_S) -> pl.DataFrame:
     """Keep the last fix per (track_id, tick bucket). Rows without track_id are kept as they are."""
     tick_ms = max(int(round(tick_s * 1000)), 1)
     df = placed.with_columns((pl.col("ts").dt.epoch("ms") // tick_ms).alias("_tick"))
@@ -33,7 +34,8 @@ def thin(placed: pl.DataFrame, tick_s: float = 20.0) -> pl.DataFrame:
 
 
 def assign(placed: pl.DataFrame, segments: pl.DataFrame) -> pl.DataFrame:
-    """Add ``seg_idx`` and ``seg_key`` to placed rows (null when the row's link has no segment).
+    """Add ``seg_idx`` and ``seg_key`` to placed rows (null when the row's link has no segment or its
+    ``pos_m`` is null / NaN).
 
     Vectorised: one searchsorted over all (pattern, link) groups at once."""
     seg = (segments.select("pattern_uid", "link_idx", "seg_idx", "seg_key", "offset_m", "len_m")
@@ -56,7 +58,7 @@ def assign(placed: pl.DataFrame, segments: pl.DataFrame) -> pl.DataFrame:
     )
     df = df.join(groups.select(pl.col("pattern_uid"), pl.col("link_idx").alias("_li"), "_gid"),
                  on=["pattern_uid", "_li"], how="left", maintain_order="left")
-    ok = df["_gid"].is_not_null().to_numpy()
+    ok = (df["_gid"].is_not_null() & df["_pos"].is_not_null() & ~df["_pos"].is_nan()).to_numpy()
     gid = df["_gid"].fill_null(0).to_numpy().astype(np.int64)
     pos = df["_pos"].fill_null(0.0).to_numpy().astype(np.float64)
     pos = np.clip(np.nan_to_num(pos, nan=0.0, posinf=_SCALE / 2), -1.0, _SCALE / 2)
@@ -76,7 +78,7 @@ def assign(placed: pl.DataFrame, segments: pl.DataFrame) -> pl.DataFrame:
     )
 
 
-def per_vehicle_grid(placed: pl.DataFrame, tick_s: float = 20.0, method: str = "resample") -> pl.DataFrame:
+def per_vehicle_grid(placed: pl.DataFrame, tick_s: float = TICK_S, method: str = "resample") -> pl.DataFrame:
     """Counted rows of a per-vehicle feed on the ``tick_s`` grid (``method`` "resample" or "thin")."""
     if method == "thin":
         return thin(placed.filter(pl.col("count").fill_null(True)), tick_s)
@@ -94,7 +96,7 @@ def per_vehicle_grid(placed: pl.DataFrame, tick_s: float = 20.0, method: str = "
     return resample(df, tick_s).filter(pl.col("count").fill_null(True))
 
 
-def count(placed: pl.DataFrame, segments: pl.DataFrame, tick_s: float = 20.0,
+def count(placed: pl.DataFrame, segments: pl.DataFrame, tick_s: float = TICK_S,
           per_vehicle: bool = False, method: str = "resample") -> pl.DataFrame:
     """Placed -> Cube (service_date, hour, pattern_uid, seg_key, obs).
 

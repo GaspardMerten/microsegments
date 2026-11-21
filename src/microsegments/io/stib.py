@@ -18,6 +18,7 @@ move, so they carry no new observation. Snapshots keep them, flagged ``frozen``.
 """
 from __future__ import annotations
 
+import datetime as dt
 import glob
 import gzip
 import hashlib
@@ -29,8 +30,10 @@ from pathlib import Path
 import polars as pl
 
 from .. import schema
+from ..config import ID_NORMALISER
 from ..schema import OBSERVATION, SNAPSHOT, UTC
 from .ids import normalise_expr
+from .timeutil import US_PER_UNIT
 
 _FNAME_TS = re.compile(r"(\d{4})-(\d{2})-(\d{2})T(\d{2})-?:?(\d{2})-?:?(\d{2})")
 
@@ -45,7 +48,6 @@ def _records(data) -> list[dict]:
 
 def _epoch_us(ts) -> int:
     """int/float epoch seconds, datetime or ISO string -> epoch microseconds."""
-    import datetime as dt
     if isinstance(ts, (int, float)):
         return int(round(float(ts) * 1_000_000))
     if isinstance(ts, str):
@@ -68,7 +70,7 @@ def _rows_frame(recs: list[dict], ts_us: int) -> pl.DataFrame:
 
 
 def parse_snapshots(snapshots: Iterable[tuple[object, object]], route: str | list[str] | None = None,
-                    id_normaliser: str = "leading_digits") -> tuple[pl.DataFrame, pl.DataFrame]:
+                    id_normaliser: str = ID_NORMALISER) -> tuple[pl.DataFrame, pl.DataFrame]:
     """Parse raw snapshots ``(ts, data)`` in time order -> (OBSERVATION, SNAPSHOT) frames.
 
     ``ts``: epoch seconds, datetime (naive = UTC) or ISO string; ``data``: decoded JSON, bytes or str.
@@ -100,7 +102,6 @@ def parse_snapshots(snapshots: Iterable[tuple[object, object]], route: str | lis
 
 def ts_from_filename(path: str | Path) -> float | None:
     """MobilityTwin download name ``2025-02-17T04-00-00Z.json`` (UTC) -> epoch seconds."""
-    import datetime as dt
     m = _FNAME_TS.search(Path(path).name)
     if not m:
         return None
@@ -109,7 +110,7 @@ def ts_from_filename(path: str | Path) -> float | None:
 
 
 def read_json_snapshots(paths: str | Path | list, route: str | list[str] | None = None,
-                        id_normaliser: str = "leading_digits") -> tuple[pl.DataFrame, pl.DataFrame]:
+                        id_normaliser: str = ID_NORMALISER) -> tuple[pl.DataFrame, pl.DataFrame]:
     """Raw JSON snapshot files (``.json`` / ``.json.gz``, globs allowed), time from the file name
     (MobilityTwin layout) -> (OBSERVATION, SNAPSHOT)."""
     files = _expand(paths)
@@ -131,11 +132,11 @@ def read_json_snapshots(paths: str | Path | list, route: str | list[str] | None 
 
 
 def compact_to_observations(lf: pl.LazyFrame, route_id: str | None = None,
-                            id_normaliser: str = "leading_digits", ts_unit: str = "s") -> pl.LazyFrame:
+                            id_normaliser: str = ID_NORMALISER, ts_unit: str = "s") -> pl.LazyFrame:
     """Compact rows (ts, [line], dir, point, dist) -> OBSERVATION. ``route_id`` fills a missing
     ``line`` column (prototype files hold one line) or filters an existing one."""
     cols = lf.collect_schema().names()
-    factor = {"s": 1_000_000, "ms": 1_000, "us": 1}[ts_unit]
+    factor = US_PER_UNIT[ts_unit]
     if "line" in cols:
         route = pl.col("line").cast(pl.Utf8)
         if route_id is not None:
@@ -192,7 +193,7 @@ def split_compact_paths(paths) -> tuple[list[str], list[str]]:
     return rows, snaps
 
 
-def read_compact(paths, route_id: str | None = None, id_normaliser: str = "leading_digits",
+def read_compact(paths, route_id: str | None = None, id_normaliser: str = ID_NORMALISER,
                  ) -> tuple[pl.LazyFrame, pl.LazyFrame | None]:
     """Compact per-day parquet (files, directories or globs; row and ``snaps`` files may be mixed)
     -> (OBSERVATION LazyFrame, SNAPSHOT LazyFrame or None if no snaps file)."""

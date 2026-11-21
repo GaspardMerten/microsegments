@@ -10,7 +10,7 @@ from pathlib import Path
 
 import polars as pl
 
-from .config import Config
+from .config import Config, parse_date_range
 
 
 def _cfg(args) -> Config:
@@ -192,9 +192,7 @@ def _print_agreement(cfg: Config, pre) -> None:
 
 
 def _period(s: str) -> str:
-    a, b = s.split("..")
-    import datetime as dt
-    dt.date.fromisoformat(a), dt.date.fromisoformat(b)
+    parse_date_range(s)
     return s
 
 

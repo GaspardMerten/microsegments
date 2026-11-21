@@ -27,12 +27,29 @@ from dataclasses import dataclass, field, fields, is_dataclass
 from pathlib import Path
 from typing import Any, Literal
 
+# Defaults defined once: the dataclasses below and every function taking the same argument use these
+TIMEZONE = "Europe/Brussels"
+SERVICE_DAY_START = "04:00"
+ID_NORMALISER = "leading_digits"
+TICK_S = 20.0
+GAP_CAP_S = 40.0
+SEGMENT_M = 30.0
+STOP_ZONE_M = (30.0, 60.0)      # metres before / after a stop
+MAX_FROZEN_S = 300.0
+MIN_HOUR_COVERAGE = 0.8
+
+
+def parse_date_range(dates: str) -> tuple[dt.date, dt.date]:
+    """'YYYY-MM-DD..YYYY-MM-DD' -> (first, last), both included."""
+    first, last = dates.split("..")
+    return dt.date.fromisoformat(first), dt.date.fromisoformat(last)
+
 
 @dataclass
 class LinearInput:
     """Linear-referenced feeds: 'last stop passed + metres since' (STIB vehicle-distance)."""
     direction_kind: Literal["terminus_stop", "direction_id"] = "terminus_stop"
-    id_normaliser: str = "leading_digits"     # "none" | "leading_digits" | a regex with one group
+    id_normaliser: str = ID_NORMALISER        # "none" | "leading_digits" | a regex with one group
     feed_length: Literal["auto", "gtfs"] = "auto"   # auto: rescale feed metres to GTFS link length (p99.5)
     terminus_aliases: dict[str, str] = field(default_factory=dict)   # code -> stop_id, else learned
 
@@ -42,8 +59,8 @@ class Input:
     paths: list[str] = field(default_factory=list)   # csv / parquet / json globs
     kind: Literal["latlon", "linear", "stib"] = "latlon"
     format: Literal["auto", "csv", "parquet", "stib_json", "gtfsrt_pb"] = "auto"
-    timezone: str = "Europe/Brussels"
-    service_day_start: str = "04:00"
+    timezone: str = TIMEZONE
+    service_day_start: str = SERVICE_DAY_START
     ts_unit: Literal["s", "ms", "us", "iso"] = "s"
     # canonical name -> source column name (only the ones that differ / exist)
     columns: dict[str, str] = field(default_factory=dict)
@@ -73,22 +90,19 @@ class Select:
     directions: list[int] | None = None
 
     def date_range(self) -> tuple[dt.date, dt.date] | None:
-        if not self.dates:
-            return None
-        a, b = self.dates.split("..")
-        return dt.date.fromisoformat(a), dt.date.fromisoformat(b)
+        return parse_date_range(self.dates) if self.dates else None
 
 
 @dataclass
 class Params:
-    segment_m: float = 30.0
+    segment_m: float = SEGMENT_M
     phase_m: float = 0.0
     grid: Literal["equal", "fixed", "stops"] = "equal"  # equal: L' = len/round(len/L) per link; fixed: L with a short last bin; stops: zones as own bins
-    tick_s: float = 20.0                     # nominal poll interval; per-vehicle feeds are put on this grid
+    tick_s: float = TICK_S                   # nominal poll interval; per-vehicle feeds are put on this grid
     tick_from_coverage: bool = False         # each report is worth its hour's real time per poll (coverage covered_s / n_snapshots), not tick_s
     per_vehicle: Literal["resample", "thin"] = "resample"   # resample: locate.resample (unbiased); thin: 1 fix / tick
-    gap_cap_s: float = 40.0                  # a poll covers at most this long
-    stop_zone: tuple[float, float] = (30.0, 60.0)   # metres before / after a stop masked as "stop" zone
+    gap_cap_s: float = GAP_CAP_S             # a poll covers at most this long
+    stop_zone: tuple[float, float] = STOP_ZONE_M    # metres before / after a stop masked as "stop" zone
     reference_hours: tuple[int, int] = (20, 24)     # [start, end) "normal" evening reference
     reference: Literal["evening", "freeflow"] = "evening"
     layover_m: float = 10.0                  # at the first stop of a pattern closer than this = terminus layover
@@ -98,9 +112,9 @@ class Params:
 
 @dataclass
 class Quality:
-    min_hour_coverage: float = 0.8
+    min_hour_coverage: float = MIN_HOUR_COVERAGE
     min_day_coverage: float = 0.75           # share of 6-21 h day-hours that must pass
-    max_frozen_s: float = 300.0
+    max_frozen_s: float = MAX_FROZEN_S
     vehicle_ratio: tuple[float, float] = (0.7, 1.3)
     max_off_pattern: float = 0.2
     min_days: int = 5

@@ -10,6 +10,7 @@ from __future__ import annotations
 import polars as pl
 
 from .. import schema
+from ..config import ID_NORMALISER, SERVICE_DAY_START, TIMEZONE
 from ..schema import STOP_EVENT, UTC
 from .ids import normalise_expr
 from .tabular import expand_paths, parse_ts, scan_table
@@ -19,7 +20,7 @@ _PUNCT_COLS = ["journey_id", "trip_id", "start_date", "stop_sequence", "stop_id"
                "arrival_time", "departure_time", "observed"]
 
 
-def read_stib_punctuality(paths, route: str | None = None, id_normaliser: str = "leading_digits",
+def read_stib_punctuality(paths, route: str | None = None, id_normaliser: str = ID_NORMALISER,
                           only_observed: bool = False) -> pl.LazyFrame:
     """STIB punctuality parquet files -> STOP_EVENT. ``trip_key`` = ``journey_id:trip_id``."""
     files = [f for f in expand_paths(paths) if f.endswith(".parquet")]
@@ -54,7 +55,7 @@ def read_stib_punctuality(paths, route: str | None = None, id_normaliser: str = 
 
 
 def read_events(paths, columns: dict[str, str] | None = None, ts_unit: str = "s",
-                tz: str = "Europe/Brussels", service_day_start: str = "04:00",
+                tz: str = TIMEZONE, service_day_start: str = SERVICE_DAY_START,
                 id_normaliser: str = "none", route: str | None = None) -> pl.LazyFrame:
     """Generic CSV / parquet stop events -> STOP_EVENT.
 

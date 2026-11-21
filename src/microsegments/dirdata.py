@@ -159,27 +159,29 @@ def _universe(s: pl.DataFrame, uids: np.ndarray):
     return uk, seg_keys, link_keys, pat, inc, linc
 
 
+def dense_sums(frame: pl.DataFrame, key: str, keys: np.ndarray, value: pl.Expr, days, hours) -> np.ndarray:
+    """(D, H, K) float sums of ``value`` per (service_date, hour, ``key``) over the given days, hours and keys;
+    rows outside them are dropped."""
+    D, H, K = len(days), len(hours), len(keys)
+    days_df = pl.DataFrame({"service_date": days, "_d": np.arange(D)}, schema={"service_date": pl.Date, "_d": pl.Int64})
+    hours_df = pl.DataFrame({"hour": hours, "_h": np.arange(H)}, schema={"hour": pl.Int8, "_h": pl.Int64})
+    keys_df = pl.DataFrame({key: keys.tolist(), "_k": np.arange(K)}, schema={key: pl.Utf8, "_k": pl.Int64})
+    c = (frame.lazy().select("service_date", pl.col("hour").cast(pl.Int8), key, value.alias("_v"))
+         .join(days_df.lazy(), on="service_date").join(hours_df.lazy(), on="hour").join(keys_df.lazy(), on=key)
+         .select("_d", "_h", "_k", "_v").collect())
+    flat = (c["_d"].to_numpy() * H + c["_h"].to_numpy()) * K + c["_k"].to_numpy()
+    # float even with no rows (bincount of an empty array is int64, and N is weighted in place after)
+    w = c["_v"].to_numpy().astype(np.float64)
+    return np.bincount(flat, weights=w, minlength=D * H * K).astype(np.float64).reshape(D, H, K)
+
+
 def _dense(cube, passages, passage_col, days_l, hours, seg_keys, link_keys) -> tuple[np.ndarray, np.ndarray]:
     """N (D, H, K) observations of the cube and P (D, H, Lk) passages, on the given days, hours and keys."""
-    D, H, Lk = len(days_l), len(hours), len(link_keys)
-    days_df = pl.DataFrame({"service_date": days_l, "_d": np.arange(D)}, schema={"service_date": pl.Date, "_d": pl.Int64})
-    hours_df = pl.DataFrame({"hour": hours, "_h": np.arange(H)}, schema={"hour": pl.Int8, "_h": pl.Int64})
-
-    def counts(frame: pl.LazyFrame, key: str, keys, val: pl.Expr) -> np.ndarray:
-        kdf = pl.DataFrame({key: keys.tolist(), "_k": np.arange(len(keys))}, schema={key: pl.Utf8, "_k": pl.Int64})
-        c = (frame.select("service_date", pl.col("hour").cast(pl.Int8), key, val.alias("_v"))
-             .join(days_df.lazy(), on="service_date").join(hours_df.lazy(), on="hour").join(kdf.lazy(), on=key)
-             .select("_d", "_h", "_k", "_v").collect())
-        flat = (c["_d"].to_numpy() * H + c["_h"].to_numpy()) * len(keys) + c["_k"].to_numpy()
-        # float even with no rows (bincount of an empty array is int64, and N is weighted in place after)
-        w = c["_v"].to_numpy().astype(np.float64)
-        return np.bincount(flat, weights=w, minlength=D * H * len(keys)).astype(np.float64).reshape(D, H, len(keys))
-
-    N = counts(cube.lazy(), "seg_key", seg_keys, pl.col("obs"))
-    P = np.zeros((D, H, Lk))
+    N = dense_sums(cube, "seg_key", seg_keys, pl.col("obs"), days_l, hours)
+    P = np.zeros((len(days_l), len(hours), len(link_keys)))
     if passages is not None and passages.height:
         col = passage_col if passage_col in passages.columns else "n"
-        P = counts(passages.lazy(), "link_key", link_keys, pl.col(col).fill_null(0))
+        P = dense_sums(passages, "link_key", link_keys, pl.col(col).fill_null(0), days_l, hours)
     return N, P
 
 

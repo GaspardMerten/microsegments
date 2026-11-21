@@ -14,6 +14,8 @@ from __future__ import annotations
 import numpy as np
 import polars as pl
 
+from ..config import TICK_S
+
 
 def _within(n: np.ndarray) -> np.ndarray:
     """0..n_i-1 for each group, concatenated."""
@@ -21,7 +23,7 @@ def _within(n: np.ndarray) -> np.ndarray:
     return np.arange(n.sum()) - first
 
 
-def resample(placed, tick_s: float = 20.0, max_gap_s: float = 90.0) -> pl.DataFrame:
+def resample(placed, tick_s: float = TICK_S, max_gap_s: float = 90.0) -> pl.DataFrame:
     """Resample a PLACED frame (or Placed) with ``track_id`` onto the ``tick_s`` grid. Rows without
     ``track_id`` are returned unchanged. Extra columns are taken from the nearer fix."""
     frame = getattr(placed, "frame", placed)

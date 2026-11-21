@@ -42,7 +42,7 @@ strata are used only when every weekday has at least two days in the period.
 """
 from __future__ import annotations
 
-import datetime as dt
+import json
 import math
 import warnings
 from dataclasses import dataclass, field, replace
@@ -52,12 +52,22 @@ from typing import Any, Callable
 import numpy as np
 import polars as pl
 
-from .hotspots import link_names, stretch_ends
+from .config import parse_date_range
+from .hotspots import (
+    CI_LEVEL,
+    FDR_Q,
+    MIN_HOTSPOT_DAYS,
+    THETA_S,
+    link_names,
+    merge_runs,
+    retained_hours,
+    stretch_ends,
+)
 from .metrics import BAND_HOUR, BANDS, Analysis, DirData
 from .stats import bh, boot_test, bootstrap_weights
 
 COMPARE_BANDS = ("am", "pm", "day", "evening", "midday")
-MIN_DAYS = 5          # per period, as hotspots.MIN_HOTSPOT_DAYS: fewer days, no stretch is reported
+MIN_DAYS = MIN_HOTSPOT_DAYS   # per period: fewer days, no stretch is reported
 STRETCH_BANDS = ("am", "pm", "day")
 
 
@@ -175,9 +185,9 @@ def _overall_status(dir_status: dict[int, str]) -> str:
     return next(iter(dir_status.values()))
 
 
-def compare(a: Analysis, b: Analysis, *, B: int = 200, seed: int = 0, theta_s: float = 2.0, theta_bin_s: float = 0.0,
-            q: float = 0.1,
-            level: float = 0.95, freq_change: float = 0.2, gap: int = 1, stratified: bool = True,
+def compare(a: Analysis, b: Analysis, *, B: int = 200, seed: int = 0, theta_s: float = THETA_S,
+            theta_bin_s: float = 0.0,
+            q: float = FDR_Q, level: float = CI_LEVEL, freq_change: float = 0.2, gap: int = 1, stratified: bool = True,
             links: pl.DataFrame | None = None, chunk: int = 50) -> Comparison:
     """Compare period A (``a``, before) with period B (``b``, after) for the same line. See the module
     docstring. ``links`` (schema.LINK, e.g. ``network.links``) names the stops of the stretches."""
@@ -319,49 +329,11 @@ STRETCH_SCHEMA = {
 }
 
 
-def _seg_hours(labels: np.ndarray, sign: np.ndarray, s: int) -> list[set[int]]:
-    """Per segment, hours where the change of sign ``s`` passes the temporal rule."""
-    hc = np.flatnonzero(labels >= 0)
-    hrs = labels[hc]
-    out = []
-    for j in range(sign.shape[1]):
-        c = sign[hc, j] == s
-        keep: set[int] = set()
-        for i in np.flatnonzero(c):
-            prev = i > 0 and c[i - 1] and hrs[i - 1] == hrs[i] - 1
-            nxt = i + 1 < len(hrs) and c[i + 1] and hrs[i + 1] == hrs[i] + 1
-            if prev or nxt:
-                keep.add(int(hrs[i]))
-        for bnd in STRETCH_BANDS:
-            bi = np.flatnonzero(labels == BAND_HOUR[bnd])
-            if len(bi) and sign[bi[0], j] == s:
-                h0, h1 = BANDS[bnd]
-                keep |= {int(h) for h in hrs if h0 <= h < h1}
-        out.append(keep)
-    return out
-
-
-def _seg_groups(hs: list[set[int]], zone: np.ndarray, gap: int) -> list[list]:
-    """Runs [j0, j1, hours] of segments with retained hours, bridging ``gap`` segments within one zone kind."""
-    groups: list[list] = []
-    for j, h in enumerate(hs):
-        if not h:
-            continue
-        if groups:
-            g = groups[-1]
-            if j - g[1] <= gap + 1 and all(zone[i] == zone[j] for i in range(g[1], j + 1)):
-                g[1] = j
-                g[2] |= h
-                continue
-        groups.append([j, j, set(h)])
-    return groups
-
-
 def _stretches(al: _Dir, r: dict, tick, alpha, gap, freq_tol, names, nda, ndb, theta_stretch) -> list[tuple]:
     labels, zone = r["labels"], al.dB.seg_zone[al.kB]
     rows = []
     for s in (1, -1):
-        for j0, j1, hset in _seg_groups(_seg_hours(labels, r["sign"], s), zone, gap):
+        for j0, j1, hset in merge_runs(retained_hours(labels, r["sign"] == s, STRETCH_BANDS), zone, gap):
             row = _stretch_row(al, r, s, j0, j1, hset, tick, alpha, freq_tol, names, nda, ndb, theta_stretch)
             if row:
                 rows.append(row)
@@ -457,11 +429,6 @@ def compare_contract(cmp: Comparison, names: dict[str, str] | None = None) -> di
 
 
 # ------------------------------------------------------------------------------------ end to end
-def _range(s: str) -> tuple[dt.date, dt.date]:
-    a, b = s.split("..")
-    return dt.date.fromisoformat(a), dt.date.fromisoformat(b)
-
-
 @dataclass
 class CompareResult:
     cfg: Any
@@ -476,7 +443,7 @@ class CompareResult:
     def contract(self, *, title: str | None = None, source: str | None = None) -> dict:
         """Period B's page contract plus the ``compare`` section."""
         from .report import name_map, to_contract
-        names = name_map(getattr(self.cfg.report, "names", None), self.prepared.network)
+        names = name_map(self.cfg.report.names, self.prepared.network)
         c = to_contract(self.b, self.prepared.network, self.segments, self.hotspots_b, mode=self.mode, names=names,
                         title=title, source=source, route_color=self.prepared.colors[0],
                         route_text_color=self.prepared.colors[1])
@@ -485,7 +452,6 @@ class CompareResult:
 
     def save(self, out_dir: str | Path, *, html: bool = True, lang: str = "fr", title: str | None = None,
              source: str | None = None) -> dict[str, Path]:
-        import json
         out = Path(out_dir)
         out.mkdir(parents=True, exist_ok=True)
         paths: dict[str, Path] = {}
@@ -518,7 +484,7 @@ def run_compare(cfg, a: str, b: str, *, B: int | None = None, seed: int = 0, log
     if not isinstance(cfg, Config):
         cfg = Config.from_toml(cfg)
     say = log or (lambda s: None)
-    ra, rb = _range(a), _range(b)
+    ra, rb = parse_date_range(a), parse_date_range(b)
     union = f"{min(ra[0], rb[0]).isoformat()}..{max(ra[1], rb[1]).isoformat()}"
     cfg = replace(cfg, select=replace(cfg.select, dates=union))
     pre = prepare(cfg, log=log)
