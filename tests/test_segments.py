@@ -37,7 +37,7 @@ def test_edges_partition(len_m, L, frac, grid):
     if len(w) > 1:
         assert w.min() >= 1.0 - 1e-9
     if grid == "fixed":
-        assert w.max() <= L + 1.0 + 1e-6      # a merged sliver adds < 1 m
+        assert w.max() <= L + 2.0 + 1e-6      # a merged sliver adds < 1 m, two on a short link (one at each end)
     else:
         n = max(1, round(len_m / L))
         assert w.max() <= len_m / n + 1.0 + 1e-6
